@@ -64,18 +64,35 @@ static bool CallAndCompare(WarningFunction warn, std::mt19937_64& random, bool& 
 }
 
 #ifdef _MSC_VER
-// The same few lines in C++, compiled by the compiler family the game was made with.
-static volatile int g_sink;
-static void* volatile g_object;
-__declspec(noinline) static void Channel(int channel, const char* format, va_list* args) { g_sink = channel + (format != nullptr) + (*args != nullptr); }
-__declspec(noinline) static void AddNote(void* object, const char* format, va_list args) { g_sink = (object != nullptr) + (format != nullptr) + *reinterpret_cast<int*>(args); }
-__declspec(noinline) static void LikeTheGames(const char* format, ...)
+void* g_object;
+void Channel(int, const char*, va_list* values) { CHECK(*values != nullptr); }
+void AddNote(void*, const char* format, va_list values) { Game(format, reinterpret_cast<const uint64_t*>(values)); }
+void CompiledWarning(const char* format, ...);
+
+// Moves the compiled function to where the game has it, with what it refers to.
+static WarningFunction MoveCompiledWarning()
 {
-    va_list args;
-    va_start(args, format);
-    Channel(6, format, &args);
-    if (void* object = g_object)
-        AddNote(object, format, args);
+    const auto from = reinterpret_cast<uint64_t>(&CompiledWarning), to = reinterpret_cast<uint64_t>(At(kSaveGameWarning));
+    uint8_t code[80];
+    std::memcpy(code, reinterpret_cast<const void*>(from), sizeof code);
+    std::printf("Visual C++ makes this of it:");
+    for (const uint8_t b : code)
+        std::printf(" %02X", b);
+    std::printf("\n");
+    int moved = 0;
+    for (uint64_t i = 0; i + 4 <= sizeof code; ++i) {
+        int32_t distance;
+        std::memcpy(&distance, code + i, 4);
+        const uint64_t target = from + i + 4 + static_cast<int64_t>(distance);
+        const uint64_t object = reinterpret_cast<uint64_t>(&g_object);
+        if (target == object || target == reinterpret_cast<uint64_t>(&Channel) || target == reinterpret_cast<uint64_t>(&AddNote)) {
+            Put(code + i, static_cast<int32_t>((target == object ? reinterpret_cast<uint64_t>(At(kSaveLoadGame)) : target) - (to + i + 4)));
+            ++moved;
+            i += 3;
+        }
+    }
+    CHECK(moved == 3 || moved == 4);
+    return PutCode(code);
 }
 #endif
 
@@ -99,8 +116,8 @@ int main()
     VirtualProtect(At(kSaveGameWarning), 80, PAGE_EXECUTE_READWRITE, &old);
     Put(At(kSaveGameWarning), uint8_t{ 0xE9 });
     keep();
-    CHECK(hook::Install(&g_f4se, &Record).find(": E9 89 4C") != std::string::npos && untouched());
-    warn = PutSaveGameWarning(&Game, kSaveLoadGame + 8);
+    CHECK(hook::Install(&g_f4se, &Record).find(": E9 8B C4") != std::string::npos && untouched());
+    warn = PutSaveGameWarning(&Game, true, kSaveLoadGame + 8);
     keep();
     CHECK(hook::Install(&g_f4se, &Record).find("isn't the right one") != std::string::npos && untouched());
     warn = PutSaveGameWarning(&Game);
@@ -114,21 +131,37 @@ int main()
     CHECK(CallAndCompare(warn, random, hooked) && !hooked);
 
     // In place: both get everything, five bytes differ, and the page is as protected as before.
-    CHECK(hook::Install(&g_f4se, &Record).empty());
-    CHECK(At(kSaveGameWarning)[0] == 0xE9 && std::memcmp(before + 5, At(kSaveGameWarning) + 5, 75) == 0);
-    MEMORY_BASIC_INFORMATION page{};
-    VirtualQuery(At(kSaveGameWarning), &page, sizeof page);
-    CHECK(page.Protect == PAGE_EXECUTE_READ);
-    bool right = true;
-    for (int i = 0; i < 10000; ++i)
-        right &= CallAndCompare(warn, random, hooked) && hooked;
-    CHECK(right);
-    keep();
-    CHECK(hook::Install(&g_f4se, &Record).find(": E9 ") != std::string::npos && untouched());      // not twice
+    const auto inPlace = [&] {
+        keep();
+        CHECK(CallAndCompare(warn, random, hooked) && !hooked);
+        const std::string problem = hook::Install(&g_f4se, &Record);
+        if (!problem.empty())
+            std::printf("not installed: %s\n", problem.c_str());
+        CHECK(problem.empty());
+        CHECK(At(kSaveGameWarning)[0] == 0xE9 && std::memcmp(before + 5, At(kSaveGameWarning) + 5, 75) == 0);
+        MEMORY_BASIC_INFORMATION page{};
+        VirtualQuery(At(kSaveGameWarning), &page, sizeof page);
+        CHECK(page.Protect == PAGE_EXECUTE_READ);
+        bool right = true;
+        for (int i = 0; i < 10000; ++i)
+            right &= CallAndCompare(warn, random, hooked) && hooked;
+        CHECK(right);
+        keep();
+        CHECK(hook::Install(&g_f4se, &Record).find(": E9 ") != std::string::npos && untouched());      // not twice
+    };
+    for (const bool withRax : { false, true }) {
+        warn = PutSaveGameWarning(&Game, withRax);
+        inPlace();
+    }
+#ifdef _MSC_VER
+    warn = MoveCompiledWarning();
+    inPlace();
+#endif
 
-    // Put in place while other threads are in the middle of the function, again and again.
+    // Put in place while other threads are in the middle of the function, again and again. The form with rax can't stand
+    // that; there it matters that nothing calls the function yet.
     LONG64 first;
-    warn = PutSaveGameWarning(&Game);
+    warn = PutSaveGameWarning(&Game, false);
     std::memcpy(&first, At(kSaveGameWarning), 8);
     VirtualProtect(At(kSaveGameWarning), 80, PAGE_EXECUTE_READWRITE, &old);
     std::atomic<bool> stop = false;
@@ -166,15 +199,5 @@ int main()
             list.Take();
     }
     std::printf("one warning takes %.2f us\n", 500000.0 / count);
-
-#ifdef _MSC_VER
-    LikeTheGames("%d", 1);
-    const auto* code = reinterpret_cast<const uint8_t*>(&LikeTheGames);
-    std::printf("Visual C++ makes this of it:");
-    for (int i = 0; i < 80; ++i)
-        std::printf(" %02X", code[i]);
-    std::printf("\n");
-    CHECK(std::memcmp(code, &first, 8) == 0 && std::memcmp(code + 5, At(kSaveGameWarning) + 5, 15) == 0);
-#endif
     return Finish();
 }

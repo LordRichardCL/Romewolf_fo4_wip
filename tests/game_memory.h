@@ -29,25 +29,12 @@ inline void MakeExecutable(void* at, size_t size)
 
 // SaveGameWarning(const char* format, ...), built like the game's: the four arguments go on the stack, then it looks at
 // the pointer to BGSSaveLoadGame. If that isn't null, it calls `next` with the format and the address of the values.
+// Visual C++ has two ways to begin such a function. The game's is most likely the one with rax: only that one makes its
+// size come out at the 80 bytes it has.
 constexpr uint32_t kSaveGameWarning = 0xCD9DA0, kSaveLoadGame = 0x5A73360;
 using WarningFunction = void (*)(const char*, ...);
-inline WarningFunction PutSaveGameWarning(void (*next)(const char*, const uint64_t*), uint32_t looksAt = kSaveLoadGame)
+inline WarningFunction PutCode(const uint8_t (&code)[80])
 {
-    uint8_t code[80] = {
-        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20,
-        0x53,                                   // 20  push rbx
-        0x48, 0x83, 0xEC, 0x20,                 // 21  sub rsp, 20h
-        0x48, 0x8B, 0x05, 0, 0, 0, 0,           // 25  mov rax, [rip + ...]
-        0x48, 0x85, 0xC0,                       // 32  test rax, rax
-        0x74, 0x11,                             // 35  je 54
-        0x48, 0x8D, 0x54, 0x24, 0x38,           // 37  lea rdx, [rsp+38h]
-        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,     // 42  mov rax, <next>
-        0xFF, 0xD0,                             // 52  call rax
-        0x48, 0x83, 0xC4, 0x20,                 // 54  add rsp, 20h
-        0x5B, 0xC3,                             // 58  pop rbx; ret
-    };
-    Put(code + 28, static_cast<int32_t>(looksAt - (kSaveGameWarning + 32)));
-    Put(code + 44, next);
     uint8_t* at = At(kSaveGameWarning);
     DWORD old;
     VirtualProtect(at, sizeof code, PAGE_READWRITE, &old);
@@ -56,6 +43,40 @@ inline WarningFunction PutSaveGameWarning(void (*next)(const char*, const uint64
     FlushInstructionCache(GetCurrentProcess(), at, sizeof code);
     Put(At(kSaveLoadGame), uint64_t{ 1 });
     return reinterpret_cast<WarningFunction>(at);
+}
+inline WarningFunction PutSaveGameWarning(void (*next)(const char*, const uint64_t*), bool withRax = true, uint32_t looksAt = kSaveLoadGame)
+{
+    if (withRax) {
+        uint8_t code[80] = {
+            0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x48, 0x89, 0x50, 0x10, 0x4C, 0x89, 0x40, 0x18, 0x4C, 0x89, 0x48, 0x20,
+            0x48, 0x83, 0xEC, 0x28,                 // 19  sub rsp, 28h
+            0x48, 0x8D, 0x50, 0x10,                 // 23  lea rdx, [rax+10h]
+            0x48, 0x8B, 0x05, 0, 0, 0, 0,           // 27  mov rax, [rip + ...]
+            0x48, 0x85, 0xC0,                       // 34  test rax, rax
+            0x74, 0x0C,                             // 37  je 51
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,     // 39  mov rax, <next>
+            0xFF, 0xD0,                             // 49  call rax
+            0x48, 0x83, 0xC4, 0x28, 0xC3,           // 51  add rsp, 28h; ret
+        };
+        Put(code + 30, static_cast<int32_t>(looksAt - (kSaveGameWarning + 34)));
+        Put(code + 41, next);
+        return PutCode(code);
+    }
+    uint8_t code[80] = {
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x4C, 0x89, 0x4C, 0x24, 0x20,
+        0x53,                                       // 20  push rbx
+        0x48, 0x83, 0xEC, 0x20,                     // 21  sub rsp, 20h
+        0x48, 0x8B, 0x05, 0, 0, 0, 0,               // 25  mov rax, [rip + ...]
+        0x48, 0x85, 0xC0,                           // 32  test rax, rax
+        0x74, 0x11,                                 // 35  je 54
+        0x48, 0x8D, 0x54, 0x24, 0x38,               // 37  lea rdx, [rsp+38h]
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,         // 42  mov rax, <next>
+        0xFF, 0xD0,                                 // 52  call rax
+        0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3,         // 54  add rsp, 20h; pop rbx; ret
+    };
+    Put(code + 28, static_cast<int32_t>(looksAt - (kSaveGameWarning + 32)));
+    Put(code + 44, next);
+    return PutCode(code);
 }
 
 // What F4SE's branch pool is: code memory shortly before the program.

@@ -360,7 +360,7 @@ int main(int count, char** words)
         ++raised;
         Load("Save1", true, [&] {
             warn(changed, "MyGun", 0x02000801, "WEAP", "ARMO", 0);
-            warn(changed, reinterpret_cast<const char*>(0xDEAD0000), 0x02000802, nullptr, reinterpret_cast<const char*>(~0ull), 0);
+            warn(changed, reinterpret_cast<const char*>(uint64_t{ 0xDEAD0000 }), 0x02000802, nullptr, reinterpret_cast<const char*>(~0ull), 0);
             warn(gone, 0x02000803, 0xFF000900, 0, 0, 0);
             std::thread([&] { warn(gone, 0, 0xFF000901, 0, 0, 0); }).join();
             warn(pose, "Dogmeat", 0x0001D162, 0, 0, 0);
