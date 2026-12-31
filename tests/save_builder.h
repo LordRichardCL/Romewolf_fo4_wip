@@ -123,12 +123,12 @@ private:
         U8(static_cast<uint8_t>(packed >> 16)); U8(static_cast<uint8_t>(packed >> 8)); U8(static_cast<uint8_t>(packed));
         U32(0x80000001);
         const uint32_t size = static_cast<uint32_t>(r.data.size()), larger = size > r.unpacked ? size : r.unpacked;
-        const int width = r.width >= 0 ? r.width : larger <= 0xFF ? 0 : larger <= 0xFFFF ? 1 : 2;
-        U8(static_cast<uint8_t>(width << 6 | r.type));
+        const int lengths = r.width >= 0 ? r.width : larger <= 0xFF ? 0 : larger <= 0xFFFF ? 1 : 2;
+        U8(static_cast<uint8_t>(lengths << 6 | r.type));
         U8(formVersion);
         for (uint32_t v : { size, r.unpacked }) {
-            if (width == 0) U8(static_cast<uint8_t>(v));
-            else if (width == 1) U16(static_cast<uint16_t>(v));
+            if (lengths == 0) U8(static_cast<uint8_t>(v));
+            else if (lengths == 1) U16(static_cast<uint16_t>(v));
             else U32(v);
         }
         Raw(r.data.data(), r.data.size());
