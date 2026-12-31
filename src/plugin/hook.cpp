@@ -16,13 +16,18 @@ constexpr uint64_t kSaveGameWarning = 0x0CD9DA0;    // void (const char* format,
 constexpr uint64_t kSaveLoadGame = 0x5A73360;       // BGSSaveLoadGame*: the function looks at this
 
 // How Visual C++ begins a function with "...": it puts the four register arguments on the stack, where the others already
-// are. There are two ways. `whole` is how many bytes of it make room for the jump; they are complete instructions that
-// work anywhere.
+// are, by way of rsp or of a copy of it. Which of these the game has isn't known for certain. `whole` is how many bytes
+// of it make room for the jump; they are complete instructions that work anywhere.
 struct Beginning {
     uint8_t bytes[20];
     size_t size, whole;
 };
 constexpr Beginning kBeginnings[] = {
+    { { 0x4C, 0x8B, 0xDC,                           // mov r11, rsp
+        0x49, 0x89, 0x4B, 0x08,                     // mov [r11+8], rcx
+        0x49, 0x89, 0x53, 0x10,                     // mov [r11+10h], rdx
+        0x4D, 0x89, 0x43, 0x18,                     // mov [r11+18h], r8
+        0x4D, 0x89, 0x4B, 0x20 }, 19, 7 },          // mov [r11+20h], r9
     { { 0x48, 0x8B, 0xC4,                           // mov rax, rsp
         0x48, 0x89, 0x48, 0x08,                     // mov [rax+8], rcx
         0x48, 0x89, 0x50, 0x10,                     // mov [rax+10h], rdx
@@ -105,7 +110,7 @@ std::string Install(const F4SEInterface* f4se, void (*record)(uint64_t, const ui
         return "F4SE's memory is too far away.";
 
     // Eight bytes in one step, and only if they are still the ones seen above: nobody ever finds half a jump there. (A
-    // thread that is right between the first two instructions of the form with rax would still be lost. F4SE loads
+    // thread that is right between the first two instructions of a form with rax or r11 would still be lost. F4SE loads
     // plugins before the game starts, so nothing is saving or loading yet.)
     LONG64 before, after;
     std::memcpy(&before, code, 8);

@@ -116,8 +116,8 @@ int main()
     VirtualProtect(At(kSaveGameWarning), 80, PAGE_EXECUTE_READWRITE, &old);
     Put(At(kSaveGameWarning), uint8_t{ 0xE9 });
     keep();
-    CHECK(hook::Install(&g_f4se, &Record).find(": E9 8B C4") != std::string::npos && untouched());
-    warn = PutSaveGameWarning(&Game, true, kSaveLoadGame + 8);
+    CHECK(hook::Install(&g_f4se, &Record).find(": E9 8B DC") != std::string::npos && untouched());
+    warn = PutSaveGameWarning(&Game, Form::R11, kSaveLoadGame + 8);
     keep();
     CHECK(hook::Install(&g_f4se, &Record).find("isn't the right one") != std::string::npos && untouched());
     warn = PutSaveGameWarning(&Game);
@@ -149,8 +149,8 @@ int main()
         keep();
         CHECK(hook::Install(&g_f4se, &Record).find(": E9 ") != std::string::npos && untouched());      // not twice
     };
-    for (const bool withRax : { false, true }) {
-        warn = PutSaveGameWarning(&Game, withRax);
+    for (const Form form : { Form::Rsp, Form::Rax, Form::R11 }) {
+        warn = PutSaveGameWarning(&Game, form);
         inPlace();
     }
 #ifdef _MSC_VER
@@ -158,10 +158,10 @@ int main()
     inPlace();
 #endif
 
-    // Put in place while other threads are in the middle of the function, again and again. The form with rax can't stand
-    // that; there it matters that nothing calls the function yet.
+    // Put in place while other threads are in the middle of the function, again and again. The forms with rax and r11
+    // can't stand that; there it matters that nothing calls the function yet.
     LONG64 first;
-    warn = PutSaveGameWarning(&Game, false);
+    warn = PutSaveGameWarning(&Game, Form::Rsp);
     std::memcpy(&first, At(kSaveGameWarning), 8);
     VirtualProtect(At(kSaveGameWarning), 80, PAGE_EXECUTE_READWRITE, &old);
     std::atomic<bool> stop = false;
