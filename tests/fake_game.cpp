@@ -1,7 +1,8 @@
 // A stand-in for Fallout4.exe 1.10.163 that runs the finished SaveHealth.dll from start to end, the way F4SE 0.6.23
 // does. Its memory is as large as the game's, so the plugin finds everything at the offsets it expects.
-// Usage: fake_game <SaveHealth.dll> <work folder> <saves|loads|busy>    The three parts can run at the same time, each
-// in a folder of its own.
+// Usage: fake_game <SaveHealth.dll> <work folder> <saves|loads|busy|backups|nospace>    The parts can run at the same
+// time, each in a folder of its own. There is one more, `full`, for a work folder on a disk of 30 to 200 MB: it fills it.
+#include "../src/core/backup.h"
 #include "../src/plugin/f4se.h"
 #include "check.h"
 #include "save_builder.h"
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -134,10 +136,34 @@ static void WriteFile(const fs::path& p, const std::vector<uint8_t>& bytes, size
     std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(length));
 }
 
+static bool InUse(const fs::path& p)        // whether anyone has it open
+{
+    const HANDLE file = CreateFileW(p.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const bool busy = file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    return busy;
+}
+
+// F4SE's part of a save says which save it belongs to. F4SE deletes the old file and makes a new one (HandleSaveGlobalData).
+static std::string PartnerText(uint32_t number, size_t size = 40) { std::string s = "F4SE's part of save " + std::to_string(number) + "."; s.resize(std::max(size, s.size()), '.'); return s; }
+static void WritePartner(const fs::path& p, const std::string& text)
+{
+    if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES)
+        CHECK(DeleteFileW(p.c_str()));
+    const HANDLE file = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    DWORD wrote = 0;
+    WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &wrote, nullptr);
+    CloseHandle(file);
+}
+
 // The game's steps in its order: .tmp, F4SE's messages around the writing, F4SE's own file, the rename at the end.
-struct SaveOptions { bool cut = false, stuck = false, partner = true; };
+struct SaveOptions { bool cut = false, stuck = false, partner = true; size_t partnerSize = 40; };
 static void Save(const fs::path& folder, const std::string& name, FakeSave save, SaveOptions options = {})
 {
+    if (save.savedAt == FakeSave().savedAt)
+        save.savedAt = std::time(nullptr);
     const std::vector<uint8_t> bytes = save.Build();
     const fs::path fos = folder / (name + ".fos"), unfinished = folder / (name + ".fos.tmp");
     fs::remove(unfinished);
@@ -147,7 +173,7 @@ static void Save(const fs::path& folder, const std::string& name, FakeSave save,
     std::thread([&] { Send(kPreSaveGame, saveName, static_cast<uint32_t>(name.size())); }).join();     // not always the main thread
     WriteFile(unfinished, bytes, options.cut ? bytes.size() * 2 / 3 : bytes.size());
     if (options.partner)
-        std::ofstream(folder / (name + ".f4se")) << "F4SE's part";
+        WritePartner(folder / (name + ".f4se"), PartnerText(save.number, options.partnerSize));
     Send(kPostSaveGame, saveName, static_cast<uint32_t>(name.size()));
     std::memset(saveName, '?', 259);        // the name isn't the plugin's to keep
     Sleep(400);
@@ -164,8 +190,8 @@ static void Load(const std::string& name, bool worked = true)
 int main(int count, char** words)
 {
     const std::string part = count == 4 ? words[3] : "";
-    if (part != "saves" && part != "loads" && part != "busy") {
-        std::printf("fake_game <SaveHealth.dll> <work folder> <saves|loads|busy>\n");
+    if (part != "saves" && part != "loads" && part != "busy" && part != "backups" && part != "nospace" && part != "full") {
+        std::printf("fake_game <SaveHealth.dll> <work folder> <saves|loads|busy|backups|nospace|full>\n");
         return 3;
     }
     g_mainThread = GetCurrentThreadId();
@@ -175,7 +201,11 @@ int main(int count, char** words)
     fs::create_directories(saves);
     fs::create_directories(plugins);
     fs::copy_file(words[1], plugins / "SaveHealth.dll", fs::copy_options::overwrite_existing);
-    std::ofstream(plugins / "SaveHealth.ini") << "[General]\nbCheckSaves=1\nbShowMessages=1\niWaitSeconds=2\niMessageDelay=1\n";
+    std::ofstream(plugins / "SaveHealth.ini") << "[General]\nbCheckSaves=1\nbShowMessages=1\niWaitSeconds=2\niMessageDelay=1\n[Backups]\n"
+                                               << (part == "loads"     ? "bKeepBackups=0\n"
+                                                   : part == "nospace" ? "iKeepFreeMB=9999999\n"
+                                                   : part == "backups" ? "iKeepFreeMB=0\niPairsPerCharacter=3\niMinutesApart=0\n"
+                                                                       : "iKeepFreeMB=0\n");
 
     const HMODULE dll = LoadLibraryW((plugins / "SaveHealth.dll").c_str());
     if (!dll) {
@@ -223,7 +253,7 @@ int main(int count, char** words)
     Save(saves, "Save1", usual);
     CHECK(logged("Save1.fos: good"));
     CHECK(Until([&] { return json().find("\"file\": \"Save1.fos\", \"result\": \"good\"") != std::string::npos; }));
-    CHECK(g_shown.empty());
+    CHECK(g_shown.empty() || part == "nospace");      // that part expects one
 
     // The next one shows what grew.
     FakeSave grown = usual;
@@ -231,7 +261,7 @@ int main(int count, char** words)
     Save(saves, "Save2", grown);
     CHECK(logged("MyMod.esp"));
     CHECK(log().find("+1 record ") != std::string::npos);
-    CHECK(g_shown.empty());
+    CHECK(g_shown.empty() || part == "nospace");
 
     if (part == "saves") {
         // Cut short.
@@ -307,43 +337,153 @@ int main(int count, char** words)
         // replace a file that is open. A large save makes sure some of these moments fall in the middle of a read.
         FakeSave large = usual;
         large.scriptBytes = 150 << 20;
-        const auto inUse = [&] {
-            const HANDLE file = CreateFileW((saves / "Large.fos").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-            const bool busy = file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
-            if (file != INVALID_HANDLE_VALUE)
-                CloseHandle(file);
-            return busy;
-        };
-        int reading = 0;
-        uint64_t slowest = 0;               // ms from the game's signal until the file is closed
+        int reading = 0, stillOpen = 0;
+        uint64_t slowest = 0;               // ms that this holds up the game
         for (int i = 0; i < 6; ++i) {
             Save(saves, "Large", large);
             bool open = false;
             for (const uint64_t end = GetTickCount64() + 3000; !open && GetTickCount64() < end;)
-                open = inUse();
+                open = InUse(saves / "Large.fos");
             reading += open;
-            Send(kPreSaveGame, "Large", 5);
             const uint64_t signal = GetTickCount64();
-            while (inUse() && GetTickCount64() < signal + 3000)
-                Sleep(1);
+            Send(kPreSaveGame, "Large", 5);         // returns only when the file is closed
             slowest = std::max(slowest, GetTickCount64() - signal);
+            stillOpen += InUse(saves / "Large.fos");
         }
-        std::printf("caught in the middle of a read: %d of 6; closed at most %llu ms after the signal\n", reading, static_cast<unsigned long long>(slowest));
+        std::printf("caught in the middle of a read: %d of 6; still open afterwards: %d; held up the save for at most %llu ms\n", reading, stillOpen, static_cast<unsigned long long>(slowest));
         CHECK(reading > 0);
-        CHECK(slowest <= 50);
+        CHECK(stillOpen == 0 && slowest <= 50);
         Save(saves, "Last", usual);
         CHECK(Until([&] { return log().find("Last.fos: good") != std::string::npos; }, 60));    // the worker has caught up
         CHECK(g_shown.empty());                 // a newer save under way must not look like one that never finished
         for (const std::string& text : g_shown)
             std::printf("false alarm: %s\n", text.c_str());
     }
+    const auto kept = [&](const std::string& save) { return savehealth::ListBackups({ user / "Save Health Backups" }, save, "Nora"); };
+    // Every backup is a good save with the .f4se that F4SE wrote during that same save.
+    const auto allMatch = [&](const std::string& save) {
+        const std::vector<savehealth::Backup> all = kept(save);
+        return std::all_of(all.begin(), all.end(), [](const savehealth::Backup& b) {
+            const std::string text = ReadText(b.folder / b.save), partner = ReadText((b.folder / b.save).replace_extension(".f4se"));
+            const savehealth::SaveReport r = savehealth::CheckSave({ text.begin(), text.end() });
+            return r.verdict == savehealth::Verdict::Good && partner.starts_with(PartnerText(r.saveNumber, 0));
+        });
+    };
+    if (part == "backups") {
+        const auto save = [&](const std::string& name, uint32_t number, SaveOptions options = {}) {
+            FakeSave s = usual;
+            s.number = number;
+            s.savedAt = std::time(nullptr) + number;                // a second or more apart, without the waiting
+            Save(saves, name, s, options);
+        };
+        const std::string tail = "_1A2B3C4DM4E6F7261_SanctuaryHillsWorld_000134_20251231140640_12_2";
+        const auto newest = [&](uint32_t number) {
+            return Until([&] { const auto all = kept("Save1" + tail); return !all.empty() && ReadText((all[0].folder / all[0].save).replace_extension(".f4se")).starts_with(PartnerText(number, 0)); });
+        };
+        save("Save1" + tail, 1);
+        CHECK(newest(1));
+        const std::vector<savehealth::Backup> first = kept("Save1" + tail);
+        CHECK(first.size() == 1 && first[0].folder.parent_path().filename() == "Nora (1A2B3C4D)");
+        CHECK(!first.empty() && ReadText(first[0].folder / first[0].save) == ReadText(saves / ("Save1" + tail + ".fos")));
+        CHECK(!first.empty() && fs::last_write_time(first[0].folder / first[0].save) == fs::last_write_time(saves / ("Save1" + tail + ".fos")));
+        CHECK(json().find("\"backup\": \"Nora (1A2B3C4D)/") != std::string::npos);
+        for (uint32_t n = 2; n <= 4; ++n)
+            save("Autosave" + std::to_string(n) + tail, n);
+        CHECK(newest(4));
+        CHECK(logged("removed the older backup"));
+        CHECK(kept("Save1" + tail).size() == 3 && allMatch("Save1" + tail));
+        CHECK(g_shown.empty());
+
+        // A damaged save isn't copied, pushes nothing out, and the message says what there is to go back to.
+        save("Save5" + tail, 5, { true });
+        CHECK(Until([] { return !g_shown.empty(); }));
+        const std::string good = "This save looks incomplete. Don't rely on it. Last good backup: ";
+        CHECK(g_shown.size() == 1 && g_shown[0].starts_with(good) && g_shown[0].ends_with(".") && g_shown[0].size() >= good.size() + 6);
+        CHECK(kept("Save1" + tail).size() == 3 && newest(4) && allMatch("Save1" + tail));
+        g_shown.clear();
+
+        // A save made while the game closes is seen at the next load. Loading an older one makes no copy.
+        FakeSave closing = usual;
+        closing.number = 6;
+        closing.savedAt = std::time(nullptr) + 6;
+        const std::vector<uint8_t> bytes = closing.Build();
+        WriteFile(saves / ("Exitsave0" + tail + ".fos"), bytes, bytes.size());
+        WritePartner(saves / ("Exitsave0" + tail + ".f4se"), PartnerText(6));
+        Load("Exitsave0" + tail);
+        CHECK(newest(6));
+        Load("Save1" + tail);
+        CHECK(Until([&] { const std::string j = json(); return j.rfind("\"backup\": null") != std::string::npos && j.rfind("\"backup\": null") > j.rfind("Exitsave0"); }));
+        CHECK(newest(6) && kept("Save1" + tail).size() == 3);
+
+        // Saves under one name in quick succession, with a large file from F4SE: the pair must never be mixed up, and
+        // F4SE must always find its file closed. WritePartner checks that it can delete it and make it again.
+        int reading = 0;
+        for (uint32_t n = 10; n < 18; ++n) {
+            save("Quicksave0" + tail, n, { false, false, true, 60u << 20 });
+            for (const uint64_t end = GetTickCount64() + (n % 4 ? 1500 : 0); GetTickCount64() < end;)
+                if (InUse(saves / ("Quicksave0" + tail + ".f4se"))) {
+                    ++reading;
+                    break;
+                }
+        }
+        std::printf("a new save began while the .f4se was being read: %d of 6\n", reading);
+        CHECK(reading > 0);
+        save("Save20" + tail, 20);
+        CHECK(newest(20) && allMatch("Save1" + tail));
+        CHECK(g_shown.empty());
+    }
+    if (part == "nospace") {
+        CHECK(Until([] { return !g_shown.empty(); }));          // about the two saves at the top: said once
+        CHECK(logged("not backed up: Only"));
+        Save(saves, "Save3", usual);
+        CHECK(logged("Save3.fos: good"));
+        Until([] { return false; }, 1);
+        CHECK(g_shown.size() == 1 && g_shown[0] == "The disk is almost full, so your saves are not being backed up.");
+        CHECK(kept("Save1").empty());
+    }
+    if (part == "full") {
+        const auto space = [&] { return fs::space(saves).available; };
+        CHECK(fs::space(saves).capacity <= (200u << 20));
+        if (fs::space(saves).capacity > (200u << 20))
+            return Finish();
+        CHECK(Until([&] { return kept("Save1").size() == 2; }));
+        const fs::path filler = work / "filler";
+        const auto leave = [&](uint64_t bytes) {                // fill the disk up to this
+            std::ofstream out(filler, std::ios::binary | std::ios::app);
+            const std::string block(4096, 'f');
+            while (space() > bytes + 4096 && out.write(block.data(), 4096).flush()) {}
+        };
+        leave(45000);                       // a save needs about 80,000
+        Save(saves, "Save3", grown);
+        CHECK(Until([] { return !g_shown.empty(); }));
+        CHECK(!g_shown.empty() && g_shown[0].starts_with("This save looks incomplete. Don't rely on it. Last good backup: "));
+        CHECK(kept("Save1").size() == 2 && allMatch("Save1"));
+        g_shown.clear();
+
+        fs::remove(saves / "Save3.fos");    // room for the next save, not for a copy of it
+        fs::remove(filler);
+        leave(130000);
+        Save(saves, "Save4", usual);
+        CHECK(Until([] { return !g_shown.empty(); }));
+        CHECK(!g_shown.empty() && g_shown[0] == "The disk is almost full, so your saves are not being backed up.");
+        CHECK(kept("Save1").size() == 2 && allMatch("Save1"));
+        g_shown.clear();
+
+        fs::remove(filler);
+        Save(saves, "Save5", usual);
+        CHECK(Until([&] { const auto all = kept("Save1"); return !all.empty() && all[0].save == "Save5.fos"; }));
+        CHECK(allMatch("Save1") && g_shown.empty());
+        return Finish();
+    }
+    if (part == "loads")
+        CHECK(!fs::exists(user / "Save Health Backups"));       // switched off in the .ini
     CHECK(log().find("The check stopped") == std::string::npos);
 
     // The files the plugin wrote, and nothing else changed.
     size_t files = 0;
     for (const auto& entry : fs::directory_iterator(saves)) {
         const std::string name = entry.path().filename().string();
-        files += name.starts_with("Save") || name.starts_with("Quicksave") || name.starts_with("Busy") || name.starts_with("Last") || name.starts_with("Large") ? 0 : 1;
+        files += name.starts_with("Save") || name.starts_with("Quicksave") || name.starts_with("Autosave") || name.starts_with("Exitsave") || name.starts_with("Busy") || name.starts_with("Last") || name.starts_with("Large") ? 0 : 1;
     }
     CHECK(files == 0);
     CHECK(ReadText(saves / "Save1.fos").size() == usual.Build().size());

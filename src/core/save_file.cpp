@@ -363,6 +363,7 @@ bool ReadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out,
         error = "Windows can't open it (error " + std::to_string(GetLastError()) + ").";
         return false;
     }
+    const struct Closer { HANDLE file; ~Closer() { CloseHandle(file); } } closer{ file };      // also if memory runs out
     LARGE_INTEGER size{};
     bool ok = GetFileSizeEx(file, &size) && size.QuadPart < 0x100000000ll;      // offsets in a save are 32-bit
     if (!ok) {
@@ -387,7 +388,6 @@ bool ReadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out,
             more = got > 0 && out.size() < whole;       // got == 0: shorter than when it was opened
         }
     }
-    CloseHandle(file);
     return ok;
 #else
     std::error_code problem;

@@ -1,6 +1,7 @@
 # Save Health
 
-Checks each Fallout 4 save after the game has finished it, and warns you before mod data is lost.
+Checks each Fallout 4 save after the game has finished it, keeps copies of the good ones, and warns you before mod data
+is lost.
 For Fallout 4 **1.10.163** with F4SE **0.6.23**.
 
 **Early version.** It has passed its tests on made-up saves and in a stand-in for the game. It has not been run in the
@@ -10,11 +11,13 @@ real game or on real saves yet. Try it on copies first.
 
 - **After each save:** reads the finished file and checks that it is complete and its parts fit together. A damaged save,
   or one the game never finished, gives one line in the game. A good save shows nothing.
+- **Backups:** a save that passes is copied together with its `.f4se` file, so the two always match. If a later save is
+  damaged, the message says when the last good backup was made.
 - **After loading:** if a plugin the save used is missing, it says how many saved records won't be in your next save.
 - **In the log:** what each plugin stores, what grew since the save before, and whether F4SE's own file was written too.
 
-It never changes a save, a setting or any game code. It does not repair saves, and it does not keep backups yet.
-A save made while the game closes may not be checked before the game is gone; it is checked when you load it.
+It never changes or deletes one of your own saves, a setting or any game code, and it does not repair saves.
+A save made while the game closes may not be checked before the game is gone; it is checked and copied when you load it.
 
 "Good" means the file is complete and readable. It can't say whether a quest or a script is stuck.
 
@@ -31,6 +34,19 @@ Results are in `Documents\My Games\Fallout4\F4SE`:
 - `SaveHealth.json`: the last 10 checks, for other programs (`formatVersion` 1).
 
 Your Windows user name is left out of both. Character names, places and mod names are in them.
+
+## Backups
+
+They are in `Documents\My Games\Fallout4\Save Health Backups`, by character and then by date and time. To restore one,
+close the game and copy **both** files from its folder to your saves folder.
+
+- For each character the newest 5 are kept, and at most 2 GB for all characters together.
+- Saves made shortly after each other are thinned out. Apart from the newest, the backups are about 10 minutes apart.
+  Otherwise a few quicksaves in one fight would push out everything older.
+- To keep one for good, rename its folder. Save Health only removes folders that still have the name it gave them.
+- No backup is made if less than 1 GB of the disk would stay free. You are told once.
+
+All of these numbers can be changed in `SaveHealth.ini`. `bKeepBackups=0` switches backups off.
 
 ## savecheck.exe
 
@@ -62,6 +78,7 @@ Health hides it in what it shows, but anyone you give the save to can find it th
 On Linux the same commands without `-G` and `-A` build `savecheck` and its tests; the plugin needs Windows or MinGW-w64.
 
 - `src/core`: reads and checks a save. No game, no Windows needed.
+- `src/core/backup.cpp`: writes and tidies up the backups.
 - `src/plugin`: the F4SE plugin. Everything it takes from the game is in `game.cpp`.
 - `tests/fake_game.cpp`: runs the finished DLL the way F4SE does, at the game's real offsets.
 

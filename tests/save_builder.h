@@ -17,6 +17,7 @@ struct FakeRecord {
 struct FakeSave {
     std::string character = "Nora", location = "Sanctuary", gameVersion = "1.10.163.0";
     uint32_t number = 7, level = 12;
+    int64_t savedAt = 1700000000;
     uint8_t formVersion = 68;
     uint32_t width = 8, height = 4;
     std::vector<std::string> full = { "Fallout4.esm", "DLCRobot.esm", "MyMod.esp" }, light = { "ccTest.esl", "Small.esl" };
@@ -38,7 +39,7 @@ struct FakeSave {
         whole.swap(out_);
         U32(15); U32(number); Text(character); U32(level); Text(location); Text("1d.2h.3m"); Text("HumanRace");
         U16(1); U32(0); U32(0);
-        const uint64_t time = 116444736000000000ull + 1700000000ull * 10000000ull;
+        const uint64_t time = 116444736000000000ull + static_cast<uint64_t>(savedAt) * 10000000ull;
         U32(static_cast<uint32_t>(time)); U32(static_cast<uint32_t>(time >> 32)); U32(width); U32(height);
         Sized(whole);
         out_.insert(out_.end(), static_cast<size_t>(width) * height * 4, 0x55);

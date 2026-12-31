@@ -1,17 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
-project(SaveHealth VERSION 0.1.1 LANGUAGES CXX)
+project(SaveHealth VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # no Visual C++ package to install
 
-add_library(core STATIC src/core/save_file.cpp src/core/report.cpp)
+add_library(core STATIC src/core/save_file.cpp src/core/report.cpp src/core/backup.cpp)
 add_executable(savecheck src/cli/main.cpp)
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(savecheck PRIVATE core)
 target_link_libraries(core_tests PRIVATE core)
-set(OURS core savecheck core_tests)
+add_executable(backup_tests tests/backup_tests.cpp)
+target_link_libraries(backup_tests PRIVATE core)
+set(OURS core savecheck core_tests backup_tests)
 
 if(WIN32)
   add_library(SaveHealth SHARED src/plugin/plugin.cpp src/plugin/game.cpp src/plugin/watch.cpp src/plugin/log.cpp)
@@ -38,9 +40,10 @@ endforeach()
 
 enable_testing()
 add_test(NAME core COMMAND core_tests)
+add_test(NAME backups COMMAND backup_tests ${CMAKE_CURRENT_BINARY_DIR}/backup_tests_work)
 if(WIN32)
   # Each part runs the finished DLL in a stand-in for the game, in its own folder, so `ctest -j 4` can run them together.
-  foreach(part saves loads busy)
+  foreach(part saves loads busy backups nospace)
     add_test(NAME game_${part} COMMAND fake_game $<TARGET_FILE:SaveHealth> ${CMAKE_CURRENT_BINARY_DIR}/fake_${part} ${part})
   endforeach()
 endif()

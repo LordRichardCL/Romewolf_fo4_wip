@@ -13,6 +13,7 @@ enum class Finish {
 };
 
 uint64_t FileTimeNow();
+uint64_t WrittenAt(const std::filesystem::path& file);        // 0 if it isn't there
 Finish WaitForSave(const std::filesystem::path& fos, uint64_t startedAt, uint32_t seconds, const std::function<bool()>& replaced);
 
 enum class Partner { Present, Missing, Old };       // the .f4se file with the script extender's part of the save

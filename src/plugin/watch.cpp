@@ -13,6 +13,12 @@ static bool WrittenAt(const std::filesystem::path& file, uint64_t& time)
     return true;
 }
 
+uint64_t WrittenAt(const std::filesystem::path& file)
+{
+    uint64_t time = 0;
+    return WrittenAt(file, time) ? time : 0;
+}
+
 // Two seconds of room: some drives keep times that roughly.
 static bool Since(uint64_t written, uint64_t startedAt) { return written + 2 * kSecond >= startedAt; }
 

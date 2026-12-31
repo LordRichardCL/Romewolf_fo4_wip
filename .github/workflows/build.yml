@@ -14,6 +14,15 @@ jobs:
       - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure -j 4
+      - name: Save to a disk that is full
+        shell: pwsh
+        run: |
+          $disk = "$env:RUNNER_TEMP\small.vhd"
+          "create vdisk file=`"$disk`" maximum=64", "select vdisk file=`"$disk`"", "attach vdisk", "create partition primary",
+            "format fs=ntfs quick", "assign letter=S" | Set-Content "$env:RUNNER_TEMP\disk.txt"
+          diskpart /s "$env:RUNNER_TEMP\disk.txt"
+          build\Release\fake_game.exe build\Release\SaveHealth.dll S:\work full
+          if ($LASTEXITCODE) { exit 1 }
       - name: Package
         shell: pwsh
         run: |

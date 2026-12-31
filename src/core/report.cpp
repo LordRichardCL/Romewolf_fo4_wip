@@ -196,7 +196,7 @@ std::string ChangesText(const std::vector<Change>& changes, size_t most)
     return s;
 }
 
-static std::string Quote(const std::string& raw)
+std::string Quote(const std::string& raw)
 {
     std::string s = "\"";
     for (const char c : ToUtf8(raw)) {

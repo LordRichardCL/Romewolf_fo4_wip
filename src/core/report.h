@@ -14,6 +14,7 @@ std::string ToUtf8(const std::string& s);   // names in a save can be in the Win
 // "***Saving game: <save> (<name> - 12/31/2026 14:32:05, EXE Version: ...". Notes must come here before anyone sees them.
 std::string HideUserName(std::string s);
 
+std::string Quote(const std::string& s);    // as JSON
 std::string OneLine(const SaveReport& r);
 // maxPlugins: how many plugins to list, those that store the most first.
 std::string FullText(const SaveReport& r, size_t maxPlugins);
