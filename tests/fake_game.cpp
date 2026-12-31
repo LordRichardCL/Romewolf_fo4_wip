@@ -1,15 +1,17 @@
 // A stand-in for Fallout4.exe 1.10.163 that runs the finished SaveHealth.dll from start to end, the way F4SE 0.6.23
 // does. Its memory is as large as the game's, so the plugin finds everything at the offsets it expects.
-// Usage: fake_game <SaveHealth.dll> <work folder> <saves|loads|busy|backups|nospace>    The parts can run at the same
+// Usage: fake_game <SaveHealth.dll> <work folder> <saves|loads|warnings|busy|backups|nospace>    The parts can run at the same
 // time, each in a folder of its own. There is one more, `full`, for a work folder on a disk of 30 to 200 MB: it fills it.
 #include "../src/core/backup.h"
 #include "../src/plugin/f4se.h"
 #include "check.h"
+#include "game_memory.h"
 #include "save_builder.h"
 
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <deque>
@@ -20,22 +22,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace fs = std::filesystem;
-
-static uint8_t g_space[0x6A00000];
-
-static uint8_t* At(uint32_t offset)
-{
-    uint8_t* p = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) + offset;
-    if (p < g_space || p + 512 > g_space + sizeof g_space) {
-        std::printf("offset %X is outside the stand-in's memory\n", offset);
-        std::exit(3);
-    }
-    return p;
-}
-
-template <class T> static void Put(void* at, T value) { std::memcpy(at, &value, sizeof value); }
 
 // ---- The game's side ----
 static std::vector<std::string> g_shown;
@@ -44,6 +33,15 @@ static void ShowHUDMessage(const char* text, const char*, bool, bool)
 {
     CHECK(GetCurrentThreadId() == g_mainThread);
     g_shown.push_back(text);
+}
+
+// The rest of the game's own SaveGameWarning: it keeps what it was given, to see that nothing went missing.
+static std::atomic<int> g_warnings;
+static std::atomic<uint64_t> g_warningSum;
+static void GameWarning(const char* format, const uint64_t* values)
+{
+    ++g_warnings;
+    g_warningSum += reinterpret_cast<uint64_t>(format) + values[0] + values[1] * 3 + values[4] * 5;
 }
 
 struct LoadOrder {                          // TESDataHandler with its two arrays of files
@@ -90,7 +88,14 @@ static void AddTask(void* task)
 }
 static F4SEMessagingInterface g_messaging{ 1, &Register, nullptr, nullptr };
 static F4SETaskInterface g_taskInterface{ 2, &AddTask, &AddTask };
-static void* Query(uint32_t id) { return id == kF4SEMessaging ? static_cast<void*>(&g_messaging) : id == kF4SETask ? &g_taskInterface : nullptr; }
+static void* Allocate(uint32_t, size_t size)
+{
+    static uint8_t* const pool = NearMemory(0x10000);
+    static size_t used = 0;
+    return pool ? pool + std::exchange(used, used + size) : nullptr;
+}
+static F4SETrampolineInterface g_trampoline{ 1, &Allocate, nullptr };
+static void* Query(uint32_t id) { return id == kF4SEMessaging ? static_cast<void*>(&g_messaging) : id == kF4SETask ? &g_taskInterface : id == kF4SETrampoline ? static_cast<void*>(&g_trampoline) : nullptr; }
 
 static void Send(uint32_t type, const void* data = nullptr, uint32_t size = 0)
 {
@@ -159,7 +164,7 @@ static void WritePartner(const fs::path& p, const std::string& text)
 }
 
 // The game's steps in its order: .tmp, F4SE's messages around the writing, F4SE's own file, the rename at the end.
-struct SaveOptions { bool cut = false, stuck = false, partner = true; size_t partnerSize = 40; };
+struct SaveOptions { bool cut = false, stuck = false, partner = true; size_t partnerSize = 40; std::function<void()> during = [] {}; };
 static void Save(const fs::path& folder, const std::string& name, FakeSave save, SaveOptions options = {})
 {
     if (save.savedAt == FakeSave().savedAt)
@@ -171,6 +176,7 @@ static void Save(const fs::path& folder, const std::string& name, FakeSave save,
     name.copy(saveName, 259);
     WriteFile(unfinished, bytes, 100);
     std::thread([&] { Send(kPreSaveGame, saveName, static_cast<uint32_t>(name.size())); }).join();     // not always the main thread
+    options.during();
     WriteFile(unfinished, bytes, options.cut ? bytes.size() * 2 / 3 : bytes.size());
     if (options.partner)
         WritePartner(folder / (name + ".f4se"), PartnerText(save.number, options.partnerSize));
@@ -181,17 +187,18 @@ static void Save(const fs::path& folder, const std::string& name, FakeSave save,
         fs::rename(unfinished, fos);
 }
 
-static void Load(const std::string& name, bool worked = true)
+static void Load(const std::string& name, bool worked = true, const std::function<void()>& during = [] {})
 {
     Send(kPreLoadGame, name.c_str(), static_cast<uint32_t>(name.size()));
+    during();
     Send(kPostLoadGame, reinterpret_cast<const void*>(static_cast<uintptr_t>(worked)), 1);
 }
 
 int main(int count, char** words)
 {
     const std::string part = count == 4 ? words[3] : "";
-    if (part != "saves" && part != "loads" && part != "busy" && part != "backups" && part != "nospace" && part != "full") {
-        std::printf("fake_game <SaveHealth.dll> <work folder> <saves|loads|busy|backups|nospace|full>\n");
+    if (part != "saves" && part != "loads" && part != "warnings" && part != "busy" && part != "backups" && part != "nospace" && part != "full") {
+        std::printf("fake_game <SaveHealth.dll> <work folder> <saves|loads|warnings|busy|backups|nospace|full>\n");
         return 3;
     }
     g_mainThread = GetCurrentThreadId();
@@ -201,11 +208,18 @@ int main(int count, char** words)
     fs::create_directories(saves);
     fs::create_directories(plugins);
     fs::copy_file(words[1], plugins / "SaveHealth.dll", fs::copy_options::overwrite_existing);
-    std::ofstream(plugins / "SaveHealth.ini") << "[General]\nbCheckSaves=1\nbShowMessages=1\niWaitSeconds=2\niMessageDelay=1\n[Backups]\n"
+    std::ofstream(plugins / "SaveHealth.ini") << "[General]\nbCheckSaves=1\nbShowMessages=1\niWaitSeconds=2\niMessageDelay=1\n" << (part == "loads" ? "bCollectWarnings=0\n" : "") << "[Backups]\n"
                                                << (part == "loads"     ? "bKeepBackups=0\n"
                                                    : part == "nospace" ? "iKeepFreeMB=9999999\n"
                                                    : part == "backups" ? "iKeepFreeMB=0\niPairsPerCharacter=3\niMinutesApart=0\n"
                                                                        : "iKeepFreeMB=0\n");
+
+    // Only two parts have the game's function for warnings. In the others the plugin finds zeros there and has to do without.
+    WarningFunction warn = nullptr;
+    if (part == "warnings" || part == "loads")
+        warn = PutSaveGameWarning(&GameWarning);
+    uint8_t before[80];
+    std::memcpy(before, At(kSaveGameWarning), sizeof before);
 
     const HMODULE dll = LoadLibraryW((plugins / "SaveHealth.dll").c_str());
     if (!dll) {
@@ -223,6 +237,7 @@ int main(int count, char** words)
     CHECK(query(&f4se, &info) && std::string(info.name) == "SaveHealth");
     CHECK(load(&f4se));
     CHECK(g_listener != nullptr);
+    CHECK((std::memcmp(before, At(kSaveGameWarning), sizeof before) != 0) == (part == "warnings"));
 
     // Before the game has set anything up, messages must do no harm.
     Send(kInputLoaded);
@@ -248,6 +263,7 @@ int main(int count, char** words)
     const auto json = [&] { return ReadText(user / "F4SE" / "SaveHealth.json"); };
     const auto logged = [&](const std::string& text) { return Until([&] { return log().find(text) != std::string::npos; }); };
     CHECK(logged("Watching"));
+    CHECK(log().find(part == "warnings" ? "Collecting the game's own warnings." : part == "loads" ? "None of the game's code is changed." : "can't be collected: the function doesn't begin as expected") != std::string::npos);
 
     // A healthy save says nothing on screen. The other parts need these two as well.
     Save(saves, "Save1", usual);
@@ -319,6 +335,88 @@ int main(int count, char** words)
         Until([] { return false; }, 2);
         CHECK(g_shown.empty());
 
+    }
+    if (part == "warnings") {
+        const auto text = [](uint32_t offset, const char* words) { return static_cast<const char*>(std::memcpy(At(offset), words, std::strlen(words) + 1)); };
+        const char* const kept = text(0x2D40000, "Could not find form %08X with change flags %08X during BGSSaveLoadGame::SaveGame()");
+        const char* const pose = text(0x2D40200, "Behavior ragdoll save/load state mismatch. Actor %s %08X pose may be incorrect.");
+        const char* const changed = text(0x2D40400, "(Load Error) Form '%s' (%08X) was saved with form type %s, but currently has form type %s.  Its loading will be skipped.");
+        const char* const gone = text(0x2D37A60, "test: base %08X of %08X is gone");         // the game's own words aren't known here
+        const char* const missing = text(0x2D36B10, "test: no plugin %s");
+        int raised = 0;
+
+        // While saving: in the log and the JSON, not on the screen.
+        Save(saves, "Save3", usual, { false, false, true, 40, [&] { warn(kept, 0x02000900, 1, 0, 0, 0); warn(kept, 0x02000900, 1, 0, 0, 0); warn(kept, 0xFE001900, 1, 0, 0, 0); raised += 3; } });
+        CHECK(logged("Save3.fos:\nThe game raised 3 warnings while saving:\n"));
+        CHECK(log().find("  [MyMod.esp] Could not find form 02000900 with change flags 00000001 during BGSSaveLoadGame::SaveGame()  (2 times)\n") != std::string::npos);
+        CHECK(log().find("  [Small.esl] Could not find form FE001900") != std::string::npos);
+        CHECK(Until([&] { return json().find("\"warnings\": {\"total\": 3, \"dropped\": 0, \"list\": [{\"when\": \"save\", \"plugin\": \"MyMod.esp\"") != std::string::npos; }));
+        CHECK(json().find("\"warnings\": null") != std::string::npos);      // the two saves before it
+        CHECK(g_shown.empty());
+
+        // While loading: one line for what was skipped. Bad addresses among the values do no harm: normally the game
+        // never looks at them, so nobody would have noticed.
+        warn(pose, "Dogmeat", 0x0001D162, 0, 0, 0);
+        ++raised;
+        Load("Save1", true, [&] {
+            warn(changed, "MyGun", 0x02000801, "WEAP", "ARMO", 0);
+            warn(changed, reinterpret_cast<const char*>(0xDEAD0000), 0x02000802, nullptr, reinterpret_cast<const char*>(~0ull), 0);
+            warn(gone, 0x02000803, 0xFF000900, 0, 0, 0);
+            std::thread([&] { warn(gone, 0, 0xFF000901, 0, 0, 0); }).join();
+            warn(pose, "Dogmeat", 0x0001D162, 0, 0, 0);
+            raised += 5;
+        });
+        CHECK(Until([] { return !g_shown.empty(); }));
+        CHECK(g_shown.size() == 1 && g_shown[0] == "The game skipped 4 saved records while loading, most of them of MyMod.esp. Details are in SaveHealth.log.");
+        CHECK(logged("Save1.fos:\nThe game raised 5 warnings while loading:\n"));
+        CHECK(log().find("[MyMod.esp] (Load Error) Form '?' (02000802) was saved with form type (null), but currently has form type ?.") != std::string::npos);
+        CHECK(log().find("[made during play] test: base 00000000 of FF000901 is gone") != std::string::npos);
+        CHECK(log().find("The game raised 1 warning while playing:\n  [Fallout4.esm] Behavior ragdoll") != std::string::npos);
+        g_shown.clear();
+
+        // Harmless ones stay off the screen, and a missing plugin is mentioned once and not twice.
+        Load("Save2", true, [&] { warn(pose, "Dogmeat", 0x0001D162, 0, 0, 0); ++raised; });
+        CHECK(Until([&] { const std::string l = log(); return l.find("Save2.fos:\nThe game raised 1 warning while loading:") != std::string::npos; }));
+        CHECK(g_shown.empty());
+        order.Set({ "Fallout4.esm", "DLCRobot.esm" }, usual.light);
+        Load("Save1", true, [&] { warn(missing, "MyMod.esp", 0, 0, 0, 0); ++raised; });
+        CHECK(Until([] { return !g_shown.empty(); }));
+        CHECK(logged("[MyMod.esp] test: no plugin MyMod.esp"));
+        Until([] { return false; }, 1);
+        CHECK(g_shown.size() == 1 && g_shown[0].starts_with("MyMod.esp is missing."));
+        g_shown.clear();
+        order.Set(usual.full, usual.light);
+
+        // A flood from four threads. The game must not notice: neither what it gets nor how long it takes.
+        const int already = g_warnings;
+        CHECK(already == raised);
+        const uint64_t sum = g_warningSum;
+        std::atomic<uint64_t> expected = 0;
+        double each = 0;
+        Load("Save1", true, [&] {
+            LARGE_INTEGER from, to, frequency;
+            QueryPerformanceFrequency(&frequency);
+            QueryPerformanceCounter(&from);
+            std::vector<std::thread> threads;
+            for (uint64_t t = 0; t < 4; ++t)
+                threads.emplace_back([&, t] {
+                    for (uint64_t i = 0; i < 5000; ++i) {
+                        warn(changed, "SomeEditorID", 0x02000000 + t * 0x10000 + i, "WEAP", "ARMO", i);
+                        expected += reinterpret_cast<uint64_t>(changed) + reinterpret_cast<uint64_t>("SomeEditorID") + (0x02000000 + t * 0x10000 + i) * 3 + i * 5;
+                    }
+                });
+            for (std::thread& t : threads)
+                t.join();
+            QueryPerformanceCounter(&to);
+            each = 1e6 * static_cast<double>(to.QuadPart - from.QuadPart) / static_cast<double>(frequency.QuadPart) / 20000;
+        });
+        std::printf("20,000 warnings from four threads: %.2f us each\n", each);
+        CHECK(g_warnings == already + 20000 && g_warningSum - sum == expected);
+        CHECK(logged("  15,904 more didn't fit in the list."));
+        CHECK(Until([] { return !g_shown.empty(); }));
+        CHECK(!g_shown.empty() && g_shown[0] == "The game skipped at least 4,096 saved records of MyMod.esp while loading. Details are in SaveHealth.log.");
+        g_shown.clear();
+        CHECK(At(kSaveGameWarning)[0] == 0xE9 && std::memcmp(before + 5, At(kSaveGameWarning) + 5, sizeof before - 5) == 0);
     }
     if (part == "busy") {
         // The game can delete or replace a save at any moment.
@@ -474,6 +572,10 @@ int main(int count, char** words)
         CHECK(Until([&] { const auto all = kept("Save1"); return !all.empty() && all[0].save == "Save5.fos"; }));
         CHECK(allMatch("Save1") && g_shown.empty());
         return Finish();
+    }
+    if (part == "loads") {
+        warn("%s", "no one listens", 0, 0, 0, 0);
+        CHECK(g_warnings == 1 && std::memcmp(before, At(kSaveGameWarning), sizeof before) == 0);
     }
     if (part == "loads")
         CHECK(!fs::exists(user / "Save Health Backups"));       // switched off in the .ini

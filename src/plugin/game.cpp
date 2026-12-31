@@ -16,19 +16,6 @@ constexpr uint64_t kShowHUDMessage = 0x0AE1E90;     // void (const char* text, c
 constexpr uint64_t kFullFiles = 0xFC0, kLightFiles = 0xFD8, kFileName = 0x70;
 struct Array { uint64_t items; uint32_t capacity, pad0; uint32_t size, pad1; };
 
-uint64_t Base()
-{
-    static const uint64_t base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
-    return base;
-}
-
-// False instead of a crash if the address isn't readable.
-bool ReadBytes(uint64_t address, void* out, size_t size)
-{
-    SIZE_T got = 0;
-    return address && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size, &got) && got == size;
-}
-
 template <class T>
 bool Read(uint64_t address, T& out) { return ReadBytes(address, &out, sizeof out); }
 
@@ -57,6 +44,24 @@ bool ReadFiles(uint64_t array, uint32_t most, std::vector<std::string>& out)
 }
 
 }  // namespace
+
+uint64_t Base()
+{
+    static const uint64_t base = reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr));
+    return base;
+}
+
+uint64_t ImageSize()
+{
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(Base());
+    return reinterpret_cast<const IMAGE_NT_HEADERS64*>(Base() + static_cast<uint64_t>(dos->e_lfanew))->OptionalHeader.SizeOfImage;
+}
+
+bool ReadBytes(uint64_t address, void* out, size_t size)
+{
+    SIZE_T got = 0;
+    return address && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), out, size, &got) && got == size;
+}
 
 std::wstring FromGameText(const std::string& s)
 {
@@ -89,14 +94,14 @@ std::filesystem::path SaveFolder()
     return user / FromGameText(local);
 }
 
-std::vector<std::string> LoadedPlugins()
+savehealth::LoadOrder LoadedPlugins()
 {
-    std::vector<std::string> names;
+    savehealth::LoadOrder order;
     uint64_t handler = 0;
-    if (!Read(Base() + kDataHandler, handler) || !handler || !ReadFiles(handler + kFullFiles, 255, names) ||
-        names.empty() || _stricmp(names[0].c_str(), "Fallout4.esm") != 0 || !ReadFiles(handler + kLightFiles, 4096, names))
+    if (!Read(Base() + kDataHandler, handler) || !handler || !ReadFiles(handler + kFullFiles, 255, order.full) ||
+        order.full.empty() || _stricmp(order.full[0].c_str(), "Fallout4.esm") != 0 || !ReadFiles(handler + kLightFiles, 4096, order.light))
         return {};
-    return names;
+    return order;
 }
 
 void ShowMessage(const std::string& text)

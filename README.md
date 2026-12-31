@@ -14,9 +14,12 @@ real game or on real saves yet. Try it on copies first.
 - **Backups:** a save that passes is copied together with its `.f4se` file, so the two always match. If a later save is
   damaged, the message says when the last good backup was made.
 - **After loading:** if a plugin the save used is missing, it says how many saved records won't be in your next save.
+- **The game's own warnings:** the game notices many problems while it saves and loads, and normally throws the messages
+  away. Save Health writes them to the log, says which plugin each record belongs to, and counts repeats. One line shows
+  in the game after a load, only if saved records were skipped.
 - **In the log:** what each plugin stores, what grew since the save before, and whether F4SE's own file was written too.
 
-It never changes or deletes one of your own saves, a setting or any game code, and it does not repair saves.
+It never changes or deletes one of your own saves or a setting, and it does not repair saves.
 A save made while the game closes may not be checked before the game is gone; it is checked and copied when you load it.
 
 "Good" means the file is complete and readable. It can't say whether a quest or a script is stuck.
@@ -47,6 +50,17 @@ close the game and copy **both** files from its folder to your saves folder.
 - No backup is made if less than 1 GB of the disk would stay free. You are told once.
 
 All of these numbers can be changed in `SaveHealth.ini`. `bKeepBackups=0` switches backups off.
+
+## The game's own warnings
+
+A plugin named next to a warning is the one the record belongs to. That isn't always the cause: a mod can change
+another mod's record, and some of these warnings may be normal. How often each one appears in healthy games isn't known
+yet.
+
+This is the only part that changes the game's code: one instruction, in memory, at the start of the function that gets
+these messages. The game's function still runs, with the same values. If that function doesn't look exactly as expected,
+for instance because another plugin has changed it, Save Health leaves it alone, says so in the log, and does everything
+else as usual. `bCollectWarnings=0` in `SaveHealth.ini` switches it off; then none of the game's code is changed.
 
 ## savecheck.exe
 
@@ -79,7 +93,10 @@ On Linux the same commands without `-G` and `-A` build `savecheck` and its tests
 
 - `src/core`: reads and checks a save. No game, no Windows needed.
 - `src/core/backup.cpp`: writes and tidies up the backups.
-- `src/plugin`: the F4SE plugin. Everything it takes from the game is in `game.cpp`.
+- `src/core/warnings.cpp`: catches the game's warnings and makes them readable.
+- `src/plugin`: the F4SE plugin. Everything it takes from the game is in `game.cpp`; the one change to its code is in
+  `hook.cpp`.
+- `tests/hook_tests.cpp`: the change to the code on its own, on a function built like the game's.
 - `tests/fake_game.cpp`: runs the finished DLL the way F4SE does, at the game's real offsets.
 
 ## Sources

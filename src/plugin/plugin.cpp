@@ -1,13 +1,16 @@
 // Save Health: checks each save after the game has finished it, keeps copies of the good ones, and warns before mod data
 // is lost.
 //
-// It changes no game code and never writes to the game's saves. F4SE says when the game saves and loads; a thread of low
-// priority then reads the finished file. What it finds goes to SaveHealth.log and SaveHealth.json in
-// Documents\My Games\Fallout4\F4SE, and to the screen only if the player should do something.
+// It never writes to the game's saves. F4SE says when the game saves and loads; a thread of low priority then reads the
+// finished file. What it finds goes to SaveHealth.log and SaveHealth.json in Documents\My Games\Fallout4\F4SE, and to the
+// screen only if the player should do something. The one change to the game's code is in hook.cpp: it lets this plugin
+// hear the game's own warnings, and everything else works without it.
 #include "../core/backup.h"
 #include "../core/report.h"
+#include "../core/warnings.h"
 #include "f4se.h"
 #include "game.h"
+#include "hook.h"
 #include "log.h"
 #include "watch.h"
 
@@ -41,7 +44,7 @@ struct Job {
     std::string name;                       // as F4SE gave it
     uint64_t startedAt = 0;
     uint32_t turn = 0;                      // how many saves of this name had begun, this one included
-    std::vector<std::string> loadOrder;     // only for a load
+    LoadOrder loadOrder;                    // only for a load
 };
 
 // Made once and never destroyed: the worker may still use it while the game closes.
@@ -54,11 +57,13 @@ struct State {
     uint64_t savingSince = 0;
     std::map<std::string, uint32_t> begun;  // saves begun this session, by name
     std::string open;                       // the save whose .fos or .f4se the worker has open now
+    WarningList warnings{ game::Base(), game::ImageSize(), &game::ReadBytes };     // has its own lock
 
     // The worker's own.
     std::optional<SaveReport> last;
     std::deque<std::string> results;        // JSON
     bool toldDiskFull = false;
+    std::string warningsJson = "null";      // for the next result
 };
 State& g = *new State;
 F4SETaskInterface* g_tasks;
@@ -88,7 +93,8 @@ std::filesystem::path OutputFolder() { return game::UserFolder() / L"F4SE"; }
 
 void Remember(const char* event, const std::string& json, const std::string& backup)
 {
-    g.results.push_back(std::string("{\"event\": \"") + event + "\", \"backup\": " + (backup.empty() ? "null" : Quote(backup)) + ", \"check\": " + json + "}");
+    g.results.push_back(std::string("{\"event\": \"") + event + "\", \"backup\": " + (backup.empty() ? "null" : Quote(backup)) + ", \"warnings\": " + g.warningsJson + ", \"check\": " + json + "}");
+    g.warningsJson = "null";
     if (g.results.size() > 10)
         g.results.pop_front();
     std::string all;
@@ -247,8 +253,25 @@ std::string LastBackup(const Job& job, const SaveReport& report)
     return " Last good backup: " + (have[0].when.starts_with(today) ? "" : have[0].when.substr(0, 10) + " ") + time + ".";
 }
 
+// Reports what the game itself complained about since the last time.
+void ReportWarnings(const Job& job)
+{
+    const WarningList::Taken taken = g.warnings.Take();
+    if (taken.warnings.empty())
+        return;
+    const LoadOrder order = game::LoadedPlugins();
+    if (order.full.empty())
+        Log("The load order couldn't be read, so the plugins of these warnings aren't known:");
+    const std::vector<Warning> all = Summarize(taken.warnings, taken.formats, order);
+    Log(game::PathText(job.fos.filename()) + ":\n" + WarningsText(all, taken.dropped));
+    g.warningsJson = WarningsJson(all, taken.dropped);
+    if (const std::string line = SkippedLine(all, taken.dropped); !line.empty() && !job.saved)
+        Tell(line);
+}
+
 void AfterSave(const Job& job)
 {
+    ReportWarnings(job);
     const std::string name = game::PathText(job.fos.filename());
     switch (WaitForSave(job.fos, job.startedAt, g.settings.waitSeconds, [&] { return Replaced(job); })) {
     case Finish::Replaced:
@@ -311,6 +334,7 @@ std::string MissingText(const std::vector<MissingPlugin>& missing)
 void AfterLoad(const Job& job)
 {
     Sleep(g.settings.messageDelay * 1000);              // the HUD isn't there at once
+    ReportWarnings(job);
     SaveReport report;
     std::vector<uint8_t> bytes;
     if (!ReadSave(job, report, bytes))
@@ -318,10 +342,12 @@ void AfterLoad(const Job& job)
     if (report.verdict != Verdict::Good)
         Log("The game loaded this save, but it didn't pass the check:\n" + FullText(report, 10));
     std::vector<MissingPlugin> missing;
-    if (job.loadOrder.empty()) {
+    if (job.loadOrder.full.empty()) {
         Log("The load order couldn't be read, so missing plugins can't be listed.");
     } else {
-        missing = FindMissing(report, job.loadOrder);
+        std::vector<std::string> loaded = job.loadOrder.full;
+        loaded.insert(loaded.end(), job.loadOrder.light.begin(), job.loadOrder.light.end());
+        missing = FindMissing(report, loaded);
         for (const MissingPlugin& m : missing)
             Log("  missing: " + ToUtf8(m.name) + ", " + Number(m.records) + (m.records == 1 ? " saved record" : " saved records"));
         if (!missing.empty() && missing[0].records)
@@ -330,7 +356,7 @@ void AfterLoad(const Job& job)
     // The .f4se that is there now is the one the game has just loaded with this save.
     const bool hasF4se = CheckPartner(job.fos, 0) == Partner::Present;
     const std::string backup = report.verdict == Verdict::Good ? KeepBackup(job, report, bytes, hasF4se) : "";
-    Remember("load", ToJson(game::PathText(job.fos.filename()), report, job.loadOrder.empty() ? nullptr : &missing), backup);
+    Remember("load", ToJson(game::PathText(job.fos.filename()), report, job.loadOrder.full.empty() ? nullptr : &missing), backup);
     if (report.verdict == Verdict::Good)
         g.last = std::move(report);
 }
@@ -355,6 +381,37 @@ void Work()
 }
 
 // ---- What F4SE tells us ----
+std::filesystem::path IniFile()
+{
+    HMODULE self = nullptr;
+    wchar_t path[MAX_PATH * 2] = {};
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const wchar_t*>(&IniFile), &self);
+    GetModuleFileNameW(self, path, MAX_PATH * 2 - 1);
+    return std::filesystem::path(path).replace_extension(L".ini");
+}
+
+// Runs inside the game's SaveGameWarning.
+void RecordWarning(uint64_t message, const uint64_t* values) noexcept
+{
+    const DWORD error = GetLastError();
+    g.warnings.Add(message, values);
+    SetLastError(error);
+}
+
+// As early as possible: the game has only one thread then.
+void CollectWarnings(const F4SEInterface* f4se)
+{
+    const std::filesystem::path ini = IniFile();
+    if (!GetPrivateProfileIntW(L"General", L"bCheckSaves", 1, ini.c_str()))
+        return;
+    if (!GetPrivateProfileIntW(L"General", L"bCollectWarnings", 1, ini.c_str())) {
+        Log("The game's own warnings are not collected (bCollectWarnings=0). None of the game's code is changed.");
+        return;
+    }
+    const std::string problem = hook::Install(f4se, &RecordWarning);
+    Log(problem.empty() ? "Collecting the game's own warnings." : "The game's own warnings can't be collected: " + problem + " Everything else works.");
+}
+
 void Start()
 {
     if (g_running)
@@ -368,11 +425,7 @@ void Start()
     std::filesystem::create_directories(OutputFolder(), ignored);
     OpenLog(OutputFolder() / L"SaveHealth.log");
 
-    HMODULE self = nullptr;
-    wchar_t path[MAX_PATH * 2] = {};
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const wchar_t*>(&Start), &self);
-    GetModuleFileNameW(self, path, MAX_PATH * 2 - 1);
-    const std::filesystem::path ini = std::filesystem::path(path).replace_extension(L".ini");
+    const std::filesystem::path ini = IniFile();
     const auto number = [&](const wchar_t* name, uint32_t normal, uint32_t most, const wchar_t* section = L"General") {
         return std::min<uint32_t>(GetPrivateProfileIntW(section, name, static_cast<int>(normal), ini.c_str()), most);
     };
@@ -418,6 +471,8 @@ void OnMessage(F4SEMessage* message)
     if (!message)
         return;
     const auto name = [&] { return message->data ? std::string(static_cast<const char*>(message->data), strnlen(static_cast<const char*>(message->data), MAX_PATH)) : std::string(); };
+    if (message->type >= kPreLoadGame && message->type <= kPostSaveGame)
+        g.warnings.Now(message->type == kPreLoadGame ? Phase::Loading : message->type == kPreSaveGame ? Phase::Saving : Phase::Playing);
     try {
         switch (message->type) {
         case kInputLoaded:
@@ -489,5 +544,6 @@ extern "C" __declspec(dllexport) bool F4SEPlugin_Load(const F4SEInterface* f4se)
     if (!messaging || !messaging->RegisterListener(handle, "F4SE", &OnMessage))
         return false;
     Log("Save Health " SAVEHEALTH_VERSION ", F4SE 0." + std::to_string(f4se->f4seVersion >> 16 & 255) + "." + std::to_string(f4se->f4seVersion >> 4 & 4095));
+    CollectWarnings(f4se);
     return true;
 }

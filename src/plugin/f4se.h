@@ -1,5 +1,6 @@
 #pragma once
 // The few parts of F4SE 0.6.23's plugin interface that this plugin uses.
+#include <cstddef>
 #include <cstdint>
 
 struct F4SEInterface {
@@ -34,6 +35,12 @@ struct F4SETaskInterface {
     void (*AddUITask)(void* task);
 };
 
-constexpr uint32_t kF4SEMessaging = 1, kF4SETask = 5;
+struct F4SETrampolineInterface {
+    uint32_t interfaceVersion;
+    void* (*AllocateFromBranchPool)(uint32_t plugin, size_t size);      // code memory close to Fallout4.exe
+    void* (*AllocateFromLocalPool)(uint32_t plugin, size_t size);
+};
+
+constexpr uint32_t kF4SEMessaging = 1, kF4SETask = 5, kF4SETrampoline = 7;
 constexpr uint32_t kPreLoadGame = 2, kPostLoadGame = 3, kPreSaveGame = 4, kPostSaveGame = 5, kInputLoaded = 7, kGameLoaded = 9;
 constexpr uint32_t kRuntime_1_10_163 = 0x010A0A30;
