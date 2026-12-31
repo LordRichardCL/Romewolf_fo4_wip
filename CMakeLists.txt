@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.20)
+project(SaveHealth VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # no Visual C++ package to install
+
+add_library(core STATIC src/core/save_file.cpp src/core/report.cpp)
+add_executable(savecheck src/cli/main.cpp)
+add_executable(core_tests tests/core_tests.cpp)
+target_link_libraries(savecheck PRIVATE core)
+target_link_libraries(core_tests PRIVATE core)
+set(OURS core savecheck core_tests)
+
+if(WIN32)
+  add_library(SaveHealth SHARED src/plugin/plugin.cpp src/plugin/game.cpp src/plugin/watch.cpp src/plugin/log.cpp)
+  target_link_libraries(SaveHealth PRIVATE core)
+  target_compile_definitions(SaveHealth PRIVATE SAVEHEALTH_VERSION="${PROJECT_VERSION}")
+  set_target_properties(SaveHealth PROPERTIES PREFIX "")
+  add_executable(fake_game tests/fake_game.cpp)
+  target_link_libraries(fake_game PRIVATE core)
+  list(APPEND OURS SaveHealth fake_game)
+endif()
+
+foreach(target IN LISTS OURS)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
+    target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    if(WIN32)
+      target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+      target_link_options(${target} PRIVATE -static $<$<CONFIG:Release>:-s>)     # one file, nothing to install
+    endif()
+  endif()
+endforeach()
+
+enable_testing()
+add_test(NAME core COMMAND core_tests)
+if(WIN32)
+  # Each part runs the finished DLL in a stand-in for the game, in its own folder, so `ctest -j 4` can run them together.
+  foreach(part saves loads busy)
+    add_test(NAME game_${part} COMMAND fake_game $<TARGET_FILE:SaveHealth> ${CMAKE_CURRENT_BINARY_DIR}/fake_${part} ${part})
+  endforeach()
+endif()

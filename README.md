@@ -1,0 +1,71 @@
+# Save Health
+
+Checks each Fallout 4 save after the game has finished it, and warns you before mod data is lost.
+For Fallout 4 **1.10.163** with F4SE **0.6.23**.
+
+**Early version.** It has passed its tests on made-up saves and in a stand-in for the game. It has not been run in the
+real game or on real saves yet. Try it on copies first.
+
+## What it does
+
+- **After each save:** reads the finished file and checks that it is complete and its parts fit together. A damaged save,
+  or one the game never finished, gives one line in the game. A good save shows nothing.
+- **After loading:** if a plugin the save used is missing, it says how many saved records won't be in your next save.
+- **In the log:** what each plugin stores, what grew since the save before, and whether F4SE's own file was written too.
+
+It never changes a save, a setting or any game code. It does not repair saves, and it does not keep backups yet.
+A save made while the game closes may not be checked before the game is gone; it is checked when you load it.
+
+"Good" means the file is complete and readable. It can't say whether a quest or a script is stuck.
+
+## Install
+
+Download `SaveHealth` from the newest successful run under **Actions**, or build it yourself (see below).
+
+Put `Data\F4SE\Plugins\SaveHealth.dll` and `SaveHealth.ini` in your game folder, or install the folder as a mod in your
+mod manager. To remove it, delete the two files. Nothing about it is stored in your saves.
+
+Results are in `Documents\My Games\Fallout4\F4SE`:
+
+- `SaveHealth.log`: for reading. The session before is in `SaveHealth_previous.log`.
+- `SaveHealth.json`: the last 10 checks, for other programs (`formatVersion` 1).
+
+Your Windows user name is left out of both. Character names, places and mod names are in them.
+
+## savecheck.exe
+
+The same check without the game. It only reads.
+
+    savecheck                          every save in Documents\My Games\Fallout4\Saves
+    savecheck Save12.fos --details     what each plugin stores
+    savecheck --compare old.fos new.fos
+    savecheck <folder> --json out.json --report out.txt
+
+You can also drag saves onto it. It prints the game's own save history if the save has one
+(`bUseSaveGameHistory=1`). Exit code: 0 all good, 1 damaged, 2 not sure or unreadable, 3 wrong use.
+
+## Results
+
+| Result | Meaning |
+| --- | --- |
+| good | Every part is there, in order, and every record can be reached. |
+| not sure | Something is there that this version doesn't know, or the save is from another game version. |
+| damaged | The file is cut short, blank, or contradicts itself. |
+
+## Build
+
+    cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+    cmake --build build --config Release
+    ctest --test-dir build -C Release -j 4
+
+On Linux the same commands without `-G` and `-A` build `savecheck` and its tests; the plugin needs Windows or MinGW-w64.
+
+- `src/core`: reads and checks a save. No game, no Windows needed.
+- `src/plugin`: the F4SE plugin. Everything it takes from the game is in `game.cpp`.
+- `tests/fake_game.cpp`: runs the finished DLL the way F4SE does, at the game's real offsets.
+
+## Sources
+
+All code here was written for this project. The save layout and the game's offsets were worked out with the help of
+[f4_decomp](https://github.com/momusdigital/f4_decomp), [F4SE](https://f4se.silverlock.org),
+ReSaver (FallrimTools), xEdit and fo4-save-cleaner. No code was copied from them.

@@ -1,0 +1,35 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure -j 4
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/Data/F4SE/Plugins | Out-Null
+          Copy-Item build/Release/SaveHealth.dll, data/SaveHealth.ini package/Data/F4SE/Plugins
+          Copy-Item build/Release/savecheck.exe, README.md package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SaveHealth
+          path: package
+          if-no-files-found: error
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all"
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
