@@ -85,6 +85,14 @@ std::string HideUserName(std::string s)
         lower.replace(start, end - start, "...");
         at = start;
     }
+    // Anything between the first bracket and the date is hidden: a user name can have brackets and dashes itself.
+    if (const size_t version = s.rfind(", EXE Version:"); version != std::string::npos) {
+        const size_t open = s.find('('), date = s.rfind(" - ", version);
+        if (date != std::string::npos) {
+            const size_t start = open < date ? open + 1 : 0;
+            s.replace(start, date - start, "...");
+        }
+    }
     return s;
 }
 

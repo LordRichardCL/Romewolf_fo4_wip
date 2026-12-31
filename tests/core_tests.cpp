@@ -192,10 +192,15 @@ static void Words()
     CHECK(Number(0) == "0" && Number(999) == "999" && Number(1000) == "1,000" && Number(1234567) == "1,234,567");
     CHECK(HideUserName("a C:\\Users\\Jane Doe\\Documents\\x and d:/users/joe") == "a C:\\Users\\...\\Documents\\x and d:/users/...");
     CHECK(HideUserName("no path") == "no path");
+    for (const std::string name : { "Jane", "Jane Doe", "J-D - (work)", "x", "" })
+        CHECK(HideUserName("***Saving game: Save7_1A2B3C4D_4E (" + name + " - 12/31/2026 14:32:05, EXE Version: 1.10.163.0, Save Version 15.1)") ==
+              "***Saving game: Save7_1A2B3C4D_4E (... - 12/31/2026 14:32:05, EXE Version: 1.10.163.0, Save Version 15.1)");
+    CHECK(HideUserName("Jane - 12/31/2026 14:32:05, EXE Version: 1") == "... - 12/31/2026 14:32:05, EXE Version: 1");
+    CHECK(HideUserName(", EXE Version: 1") == ", EXE Version: 1");
     CHECK(ToUtf8("Nora") == "Nora" && ToUtf8("Zo\xEB") == "Zo\xC3\xAB" && ToUtf8("Zo\xC3\xAB") == "Zo\xC3\xAB" && ToUtf8("\xED\xA0\x80") != "\xED\xA0\x80");
     FakeSave s;
     s.character = "A \"quoted\" \\ name\n";
-    s.notes = { "***Saving game: C:\\Users\\Someone\\Documents\\Save7" };
+    s.notes = { "***Saving game: C:\\Users\\Someone\\Documents\\Save7", "***Saving game: Save7 (Someone - 1/2/2026 03:04:05, EXE Version: 1.10.163.0, Save Version 15.1)" };
     const SaveReport r = CheckSave(s.Build());
     const std::string json = ToJson("Save7.fos", r, nullptr), text = FullText(r, 2);
     CHECK(json.find("A \\\"quoted\\\" \\\\ name\\u000a") != std::string::npos);

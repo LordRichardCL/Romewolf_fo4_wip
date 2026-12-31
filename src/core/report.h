@@ -10,7 +10,9 @@ const char* VerdictWord(Verdict v);         // "good", "not sure", "damaged"
 std::string Number(uint64_t n);             // 1,234,567
 std::string Size(uint64_t bytes);           // 12.3 MB
 std::string ToUtf8(const std::string& s);   // names in a save can be in the Windows code page
-std::string HideUserName(std::string s);    // C:\Users\<name>\... becomes C:\Users\...\...
+// C:\Users\<name>\... becomes C:\Users\...\..., and so does the name in the game's own history note:
+// "***Saving game: <save> (<name> - 12/31/2026 14:32:05, EXE Version: ...". Notes must come here before anyone sees them.
+std::string HideUserName(std::string s);
 
 std::string OneLine(const SaveReport& r);
 // maxPlugins: how many plugins to list, those that store the most first.

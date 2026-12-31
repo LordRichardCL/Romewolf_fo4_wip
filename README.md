@@ -42,7 +42,8 @@ The same check without the game. It only reads.
     savecheck <folder> --json out.json --report out.txt
 
 You can also drag saves onto it. It prints the game's own save history if the save has one
-(`bUseSaveGameHistory=1`). Exit code: 0 all good, 1 damaged, 2 not sure or unreadable, 3 wrong use.
+(`bUseSaveGameHistory=1`). With that setting on, the game writes your Windows user name into the save itself. Save
+Health hides it in what it shows, but anyone you give the save to can find it there. Exit code: 0 all good, 1 damaged, 2 not sure or unreadable, 3 wrong use.
 
 ## Results
 
